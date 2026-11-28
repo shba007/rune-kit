@@ -1152,7 +1152,10 @@ fn load_environment(
             .get(target)
             .and_then(|entry| entry.manifest.as_ref())
         {
-            for dependency in manifest.dependencies.binaries.keys() {
+            for (dependency, spec) in &manifest.dependencies.binaries {
+                if spec.optional {
+                    continue;
+                }
                 let directory = metadata_path
                     .parent()
                     .unwrap()
@@ -1166,7 +1169,11 @@ fn load_environment(
                     })
                 });
                 if !verified {
-                    loaded.push(format!("{target}: dependency {dependency} is not verified locally. Reinstall {target} to provision it; optional dependencies may be unused."));
+                    eprintln!(
+                        "Warning: {} requires {}, which is not verified locally. Reinstall the plugin to provision it.",
+                        tui::safe(target),
+                        tui::safe(dependency)
+                    );
                 }
             }
         }

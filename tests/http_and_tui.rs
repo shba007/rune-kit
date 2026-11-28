@@ -789,12 +789,20 @@ fn serve_dashboard_discovers_tools_and_restores_terminal() {
                     writer.flush().unwrap();
                 }
             }
-            if support::terminal_text(&evidence).contains(expected) {
+            let text = support::terminal_text(&evidence);
+            if text.contains(expected) && (!with_plugin || text.contains("fixture 0.1.0")) {
                 break;
             }
         }
         if attached {
             let text = support::terminal_text(&evidence);
+            if with_plugin {
+                assert!(text.contains("fixture 0.1.0"));
+                assert!(
+                    !text.contains("● fixture: dependency"),
+                    "A dependency warning appeared as a plugin row: {text}"
+                );
+            }
             let start = text
                 .find("http://127.0.0.1:")
                 .expect("Attached endpoint missing");
