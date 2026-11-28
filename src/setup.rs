@@ -45,6 +45,21 @@ struct Saved {
     plugins: Vec<String>,
     workspace_only: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalServer {
+    schema_version: u32,
+    bind: IpAddr,
+    port: u16,
+    workspace_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalCatalog {
+    plugins: Vec<String>,
+}
 impl Saved {
     fn command(self) -> Commands {
         Commands::Serve {
@@ -66,12 +81,55 @@ fn root() -> io::Result<PathBuf> {
     rune_kit_core::paths::managed_root()
 }
 pub fn saved_command() -> Result<Option<Commands>> {
-    let path = root()?.join("setup.json");
+    if std::env::var_os("RUNE_KIT_DATA_DIR").is_none() {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let executable = fs::canonicalize(std::env::current_exe()?)?;
+        if fs::canonicalize(checkout.join("target"))
+            .is_ok_and(|target| executable.starts_with(target))
+        {
+            return local_command(&checkout.join("config")).map(Some);
+        }
+    }
+    read_saved_command(&root()?.join("config.json"))
+}
+
+fn local_command(dir: &Path) -> Result<Commands> {
+    fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+        let data = fs::read(path)
+            .map_err(|err| format!("Cannot read local configuration {}: {err}", path.display()))?;
+        serde_json::from_slice(&data)
+            .map_err(|err| format!("Invalid local configuration {}: {err}", path.display()).into())
+    }
+
+    let server: LocalServer = read(&dir.join("server.json"))?;
+    if server.schema_version != 1 {
+        return Err("Local server.json requires schema version 1".into());
+    }
+    let catalog: LocalCatalog = read(&dir.join("catalog.json"))?;
+    if catalog.plugins.is_empty() {
+        return Err("Local catalog.json must select at least one plugin".into());
+    }
+    Ok(Saved {
+        schema_version: server.schema_version,
+        bind: server.bind,
+        port: server.port,
+        plugins: catalog.plugins,
+        workspace_only: server.workspace_only,
+    }
+    .command())
+}
+
+fn read_saved_command(path: &Path) -> Result<Option<Commands>> {
     match fs::read(path) {
         Ok(data) => {
-            let saved: Saved = serde_json::from_slice(&data)?;
+            let saved: Saved = serde_json::from_slice(&data)
+                .map_err(|err| format!("Invalid configuration {}: {err}", path.display()))?;
             if saved.schema_version != 1 || saved.plugins.is_empty() {
-                return Err("Invalid setup state; rerun rune-kit setup".into());
+                return Err(format!(
+                    "Invalid configuration {}: expected schema version 1 and at least one plugin",
+                    path.display()
+                )
+                .into());
             }
             Ok(Some(saved.command()))
         }
@@ -523,7 +581,7 @@ impl Wizard {
         credentials(base, secrets)?;
         atomic(&settings_path, &serde_json::to_vec_pretty(&settings)?)?;
         atomic(
-            &base.join("setup.json"),
+            &base.join("config.json"),
             &serde_json::to_vec_pretty(&saved)?,
         )?;
         Ok(saved)
@@ -795,6 +853,40 @@ pub async fn run() -> Result<Commands> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_config_loads_server_and_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("server.json"),
+            r#"{"schema_version":1,"bind":"127.0.0.1","port":47601,"workspace_only":true}"#,
+        )
+        .unwrap();
+        assert!(
+            local_command(dir.path())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("catalog.json")
+        );
+        fs::write(
+            dir.path().join("catalog.json"),
+            r#"{"plugins":["rune-time"]}"#,
+        )
+        .unwrap();
+        let Ok(Commands::Serve {
+            port,
+            selected,
+            workspace_only,
+            ..
+        }) = local_command(dir.path())
+        else {
+            panic!("expected a serve command");
+        };
+        assert_eq!(port, 47601);
+        assert_eq!(selected, ["rune-time"]);
+        assert!(workspace_only);
+    }
     fn index() -> serde_json::Value {
         serde_json::json!({"rune-time":{"latest":"0.3.0","versions":{"0.3.0":{
             "url":"https://example.test/time.wasm","checksums":{"time.wasm":{"sha256":"00".repeat(32),"size":1}},
@@ -947,7 +1039,7 @@ mod tests {
         assert!(!dashboard.contains("private-test-value"));
         assert!(dashboard.contains("retained"));
         let saved: Saved =
-            serde_json::from_slice(&fs::read(root.path().join("setup.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(root.path().join("config.json")).unwrap()).unwrap();
         assert_eq!(saved.plugins, vec!["rune-time"]);
         let token = env["RUNE_KIT_HTTP_TOKEN"].clone();
         w.save(root.path()).unwrap();

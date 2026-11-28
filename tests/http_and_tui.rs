@@ -112,7 +112,7 @@ fn first_run_terminal_opens_network_setup_with_logo_and_restores_on_cancel() {
     assert!(text.contains("Rune MCP Engine & Package Manager"));
     assert!(!text.contains("Welcome"));
     assert!(String::from_utf8_lossy(&evidence).contains("\u{1b}[?1049l"));
-    assert!(!root.path().join("setup.json").exists());
+    assert!(!root.path().join("config.json").exists());
     assert!(!root.path().join(".env").exists());
 }
 
@@ -123,7 +123,7 @@ fn bare_first_run_requires_a_terminal_instead_of_silently_starting_an_empty_serv
         support::output(Command::new(support::binary()).env("RUNE_KIT_DATA_DIR", root.path()));
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("interactive terminal"));
-    assert!(!root.path().join("setup.json").exists());
+    assert!(!root.path().join("config.json").exists());
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn bare_command_resumes_saved_plugins_and_uses_the_saved_token() {
     let wasm = root.path().join("minimal.wasm");
     fs::write(&wasm, b"\0asm\x01\0\0\0").unwrap();
     fs::write(root.path().join("installed.json"),json!({"version":1,"plugins":{"minimal":{"name":"minimal","version":"1.0.0","binary_path":wasm,"execution_kind":"wasm","sha256":"fixture","source":"local","default_params":{}}}}).to_string()).unwrap();
-    fs::write(root.path().join("setup.json"),json!({"schema_version":1,"bind":"127.0.0.1","port":0,"plugins":["minimal"],"workspace_only":true}).to_string()).unwrap();
+    fs::write(root.path().join("config.json"),json!({"schema_version":1,"bind":"127.0.0.1","port":0,"plugins":["minimal"],"workspace_only":true}).to_string()).unwrap();
     fs::write(
         root.path().join(".env"),
         "RUNE_KIT_HTTP_TOKEN=\"saved-test-token\"\n",
