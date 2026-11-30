@@ -547,6 +547,15 @@ When provisioned, Rune Kit automatically populates `<NAME>_PATH` (e.g. `FFMPEG_P
 
 ## Development
 
+From this checkout, `cargo run -- serve` reads `config/server.json` for the
+listener and isolation settings and `config/catalog.json` for the installed
+plugins to serve. Set `working_dir` to an absolute directory and list each
+plugin's path settings under `path_params`. These paths are relative to the
+working directory.
+
+Explicit `--bind`, `--port`, and `-p` values override the checkout defaults.
+Use `serve --all` or `serve <plugin>` to select plugins directly.
+
 <details>
 <summary><strong>Local Development & Verification Tasks</strong></summary>
 

@@ -59,6 +59,9 @@ struct LocalServer {
 #[serde(deny_unknown_fields)]
 struct LocalCatalog {
     plugins: Vec<String>,
+    working_dir: Option<PathBuf>,
+    #[serde(default)]
+    path_params: crate::PluginParameters,
 }
 impl Saved {
     fn command(self) -> Commands {
@@ -70,6 +73,7 @@ impl Saved {
             headless: false,
             workspace_only: self.workspace_only,
             selected: self.plugins,
+            catalog_params: Default::default(),
             param: vec![],
             read_only: false,
             allow_tool: vec![],
@@ -81,6 +85,13 @@ fn root() -> io::Result<PathBuf> {
     rune_kit_core::paths::managed_root()
 }
 pub fn saved_command() -> Result<Option<Commands>> {
+    if let Some(command) = checkout_command()? {
+        return Ok(Some(command));
+    }
+    read_saved_command(&root()?.join("config.json"))
+}
+
+pub(crate) fn checkout_command() -> Result<Option<Commands>> {
     if std::env::var_os("RUNE_KIT_DATA_DIR").is_none() {
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
         let executable = fs::canonicalize(std::env::current_exe()?)?;
@@ -90,7 +101,7 @@ pub fn saved_command() -> Result<Option<Commands>> {
             return local_command(&checkout.join("config")).map(Some);
         }
     }
-    read_saved_command(&root()?.join("config.json"))
+    Ok(None)
 }
 
 fn local_command(dir: &Path) -> Result<Commands> {
@@ -101,22 +112,69 @@ fn local_command(dir: &Path) -> Result<Commands> {
             .map_err(|err| format!("Invalid local configuration {}: {err}", path.display()).into())
     }
 
-    let server: LocalServer = read(&dir.join("server.json"))?;
+    let config_path = dir.join("server.json");
+    let server: LocalServer = read(&config_path)?;
     if server.schema_version != 1 {
-        return Err("Local server.json requires schema version 1".into());
+        return Err(format!("{} requires schema version 1", config_path.display()).into());
     }
     let catalog: LocalCatalog = read(&dir.join("catalog.json"))?;
     if catalog.plugins.is_empty() {
         return Err("Local catalog.json must select at least one plugin".into());
     }
-    Ok(Saved {
+    let mut params = catalog.path_params;
+    if let Some(root) = &catalog.working_dir {
+        if !root.is_absolute() || !root.is_dir() {
+            return Err("catalog.json working_dir must be an existing absolute directory".into());
+        }
+        for (plugin, values) in &mut params {
+            if !catalog.plugins.contains(plugin) {
+                return Err(format!(
+                    "catalog.json path_params refers to unselected plugin {plugin}"
+                )
+                .into());
+            }
+            for (key, value) in values {
+                let relative = Path::new(value);
+                if relative.as_os_str().is_empty()
+                    || relative.components().any(|part| {
+                        !matches!(
+                            part,
+                            std::path::Component::Normal(_) | std::path::Component::CurDir
+                        )
+                    })
+                {
+                    return Err(format!(
+                        "catalog.json path for {plugin}/{key} must be relative to working_dir"
+                    )
+                    .into());
+                }
+                let mut path = root.clone();
+                for part in relative.components() {
+                    if let std::path::Component::Normal(part) = part {
+                        path.push(part);
+                    }
+                }
+                *value = path
+                    .to_str()
+                    .ok_or("catalog.json path must be UTF-8")?
+                    .replace('\\', "/");
+            }
+        }
+    } else if !params.is_empty() {
+        return Err("catalog.json path_params requires working_dir".into());
+    }
+    let mut command = Saved {
         schema_version: server.schema_version,
         bind: server.bind,
         port: server.port,
         plugins: catalog.plugins,
         workspace_only: server.workspace_only,
     }
-    .command())
+    .command();
+    if let Commands::Serve { catalog_params, .. } = &mut command {
+        *catalog_params = params;
+    }
+    Ok(command)
 }
 
 fn read_saved_command(path: &Path) -> Result<Option<Commands>> {
@@ -886,6 +944,51 @@ mod tests {
         assert_eq!(port, 47601);
         assert_eq!(selected, ["rune-time"]);
         assert!(workspace_only);
+    }
+
+    #[test]
+    fn checkout_server_config_resolves_catalog_plugin_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        fs::create_dir(&root).unwrap();
+        let root_string = root.to_str().unwrap().replace('\\', "/");
+        fs::write(
+            dir.path().join("server.json"),
+            r#"{"schema_version":1,"bind":"127.0.0.1","port":47710,"workspace_only":false}"#,
+        )
+        .unwrap();
+        let catalog = |database: &str| {
+            serde_json::json!({
+                "plugins":["rune-filesystem","rune-sqlite"],
+                "working_dir":root_string,
+                "path_params":{
+                    "rune-filesystem":{"allowed_dir":"."},
+                    "rune-sqlite":{"RUNE_SQLITE_DATABASE":database}
+                }
+            })
+            .to_string()
+        };
+        let catalog_path = dir.path().join("catalog.json");
+        fs::write(&catalog_path, catalog("fixtures/sample.db")).unwrap();
+        let Commands::Serve {
+            port,
+            catalog_params,
+            ..
+        } = local_command(dir.path()).unwrap()
+        else {
+            panic!("expected a serve command");
+        };
+        assert_eq!(port, 47710);
+        assert_eq!(
+            catalog_params["rune-filesystem"]["allowed_dir"],
+            root_string
+        );
+        assert_eq!(
+            catalog_params["rune-sqlite"]["RUNE_SQLITE_DATABASE"],
+            format!("{root_string}/fixtures/sample.db")
+        );
+        fs::write(&catalog_path, catalog("../outside.db")).unwrap();
+        assert!(local_command(dir.path()).is_err());
     }
     fn index() -> serde_json::Value {
         serde_json::json!({"rune-time":{"latest":"0.3.0","versions":{"0.3.0":{

@@ -1,5 +1,8 @@
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use serde_json::json;
+
+type PluginParameters =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
 
 #[derive(Parser)]
 #[command(
@@ -49,6 +52,8 @@ pub enum Commands {
         workspace_only: bool,
         #[arg(skip)]
         selected: Vec<String>,
+        #[arg(skip)]
+        catalog_params: PluginParameters,
         #[arg(short, long, value_parser = parse_key_val)]
         param: Vec<(String, String)>,
         #[arg(long)]
@@ -201,7 +206,8 @@ use crate::output::{
 };
 
 pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches)?;
     rune_kit_core::paths::managed_root()?;
     let pm = PackageManager::new();
     let sm = SkillManager::new();
@@ -250,8 +256,26 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
             param,
             read_only,
             allow_tool,
-            timeout, bind, port, headless, workspace_only, selected,
+            timeout, mut bind, mut port, headless, mut workspace_only, mut selected,
+            mut catalog_params,
         } => {
+            if plugin.is_none() && !all
+                && let Some(args) = matches.subcommand_matches("serve")
+                && let Some(Commands::Serve {
+                    bind: configured_bind, port: configured_port, workspace_only: configured_workspace,
+                    selected: configured_plugins, catalog_params: configured_params, ..
+                }) = setup::checkout_command()?
+            {
+                if args.value_source("bind") == Some(ValueSource::DefaultValue) {
+                    bind = configured_bind;
+                }
+                if args.value_source("port") == Some(ValueSource::DefaultValue) {
+                    port = configured_port;
+                }
+                workspace_only |= configured_workspace;
+                selected = configured_plugins;
+                catalog_params = configured_params;
+            }
             server::validate_bind(bind)?;
             let selected_targets: Vec<String> = if !selected.is_empty() {
                 selected
@@ -260,7 +284,7 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 vec![]
             };
-            let (router, options, dashboard_config) = load_installed_environment(
+            let (router, options, dashboard_config) = load_environment(
                 &selected_targets,
                 read_only,
                 timeout,
@@ -270,6 +294,8 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 bind,
                 port,
                 headless,
+                false,
+                &catalog_params,
             )?;
             server::serve(router, options, dashboard_config).await?;
         }
@@ -982,6 +1008,7 @@ pub fn load_installed_environment(
         port,
         headless,
         false,
+        &PluginParameters::new(),
     )
 }
 
@@ -990,7 +1017,19 @@ pub(crate) fn load_embedded_environment(
     port: u16,
 ) -> Result<(McpRouter, server::Options, configuration::Configuration), Box<dyn std::error::Error>>
 {
-    load_environment(&[], false, 30, false, &[], &[], bind, port, true, true)
+    load_environment(
+        &[],
+        false,
+        30,
+        false,
+        &[],
+        &[],
+        bind,
+        port,
+        true,
+        true,
+        &PluginParameters::new(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1005,6 +1044,7 @@ fn load_environment(
     port: u16,
     headless: bool,
     embedded: bool,
+    catalog_params: &PluginParameters,
 ) -> Result<(McpRouter, server::Options, configuration::Configuration), Box<dyn std::error::Error>>
 {
     let pm = PackageManager::new();
@@ -1085,6 +1125,9 @@ fn load_environment(
             .map(|entry| entry.default_params.clone())
             .unwrap_or_default();
         params.extend(setup::plugin_secrets(target)?);
+        if let Some(values) = catalog_params.get(target) {
+            params.extend(values.clone());
+        }
         params.extend(server_params.clone());
         if !workspace_only && let Some(root) = params.get("allowed_dir") {
             roots.push(format!("{target}: {root}"));
